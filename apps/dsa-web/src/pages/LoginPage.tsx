@@ -1,31 +1,42 @@
 import type React from 'react';
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, useMotionValue, useTransform, useSpring } from "motion/react";
 import { Lock, Loader2, Cpu, TrendingUp, Network, ShieldCheck } from "lucide-react";
 import { Button, Input, ParticleBackground } from '../components/common';
+import { UiLanguageToggle } from '../components/i18n/UiLanguageToggle';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { ParsedApiError } from '../api/error';
 import { isParsedApiError } from '../api/error';
 import { useAuth } from '../hooks';
+import { useUiLanguage } from '../contexts/UiLanguageContext';
 import { SettingsAlert } from '../components/settings';
+import { resolveLoginRedirect } from '../utils/loginRedirect';
 
 const LoginPage: React.FC = () => {
   const { login, passwordSet, setupState } = useAuth();
+  const { t } = useUiLanguage();
   const navigate = useNavigate();
 
   // Set page title
   useEffect(() => {
-    document.title = '登录 - DSA';
-  }, []);
+    document.title = t('login.pageTitle');
+  }, [t]);
   const [searchParams] = useSearchParams();
-  const rawRedirect = searchParams.get('redirect') ?? '';
-  const redirect =
-    rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/';
+  const redirect = resolveLoginRedirect(searchParams.get('redirect'));
 
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | ParsedApiError | null>(null);
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isFirstTime = setupState === 'no_password' || !passwordSet;
 
@@ -50,78 +61,38 @@ const LoginPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting || submittingRef.current) return;
     setError(null);
     if (isFirstTime && password !== passwordConfirm) {
-      setError('两次输入的密码不一致');
+      setError(t('login.passwordMismatch'));
       return;
     }
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const result = await login(password, isFirstTime ? passwordConfirm : undefined);
+      if (!mountedRef.current) return;
       if (result.success) {
         navigate(redirect, { replace: true });
       } else {
-        setError(result.error ?? '登录失败');
+        setError(result.error ?? t('login.loginFailed'));
       }
     } finally {
-      setIsSubmitting(false);
+      submittingRef.current = false;
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
   return (
-    <div 
-      style={{
-        '--login-bg-main': 'hsl(222 84% 5%)',
-        '--login-bg-card': 'hsl(222 34% 8%)',
-        '--login-border-card': 'hsl(0 0% 100% / 0.05)',
-        '--login-border-input': 'hsl(0 0% 100% / 0.1)',
-        '--login-border-focus': 'hsl(190 100% 50% / 0.5)',
-        '--login-error-text': 'hsl(var(--destructive))',
-        '--login-error-bg': 'hsl(var(--destructive) / 0.1)',
-        '--login-error-border': 'hsl(var(--destructive) / 0.2)',
-        '--login-text-primary': 'hsl(0 0% 100%)',
-        '--login-text-secondary': 'hsl(215 20% 65%)',
-        '--login-text-muted': 'hsl(215 16% 45%)',
-        '--login-accent-soft': 'hsl(190 100% 50% / 0.08)',
-        '--login-accent-border': 'hsl(190 100% 50% / 0.28)',
-        '--login-accent-text': 'hsl(190 100% 68%)',
-        '--login-accent-glow': 'hsl(190 100% 50% / 0.2)',
-        '--login-brand-start': 'hsl(190 100% 50%)',
-        '--login-brand-end': 'hsl(214 100% 62%)',
-        '--login-brand-button-start': 'hsl(194 96% 45%)',
-        '--login-brand-button-end': 'hsl(214 100% 56%)',
-        '--login-brand-button-start-hover': 'hsl(194 96% 50%)',
-        '--login-brand-button-end-hover': 'hsl(214 100% 62%)',
-        '--login-button-text': 'hsl(210 33% 98%)',
-        '--login-label-text': 'hsl(0 0% 100%)',
-        '--login-hint-text': 'hsl(215 20% 65%)',
-        '--login-input-surface': 'hsl(222 30% 12% / 0.92)',
-        '--login-input-border': 'hsl(0 0% 100% / 0.12)',
-        '--login-input-border-hover': 'hsl(190 100% 50% / 0.32)',
-        '--login-input-border-focus': 'hsl(190 100% 50% / 0.58)',
-        '--login-input-focus-ring': '0 0 0 4px hsl(190 100% 50% / 0.16)',
-        '--login-input-text': 'hsl(190 100% 74%)',
-        '--login-input-placeholder': 'hsl(215 18% 64%)',
-        '--login-input-caret': 'hsl(190 100% 50%)',
-        '--login-input-fill': 'hsl(190 100% 74%)',
-        '--login-input-icon': 'hsl(190 100% 68% / 0.88)',
-        '--login-input-toggle-bg': 'hsl(223 28% 14% / 0.92)',
-        '--login-input-toggle-border': 'hsl(0 0% 100% / 0.10)',
-        '--login-input-toggle-text': 'hsl(190 100% 78% / 0.82)',
-        '--login-input-toggle-border-hover': 'hsl(190 100% 50% / 0.34)',
-        '--login-input-toggle-bg-hover': 'hsl(190 100% 50% / 0.12)',
-        '--login-input-toggle-text-hover': 'hsl(190 100% 82%)',
-        '--login-input-toggle-ring': 'hsl(190 100% 50% / 0.24)',
-        '--login-input-toggle-active-bg': 'hsl(190 100% 50% / 0.18)',
-        '--login-input-toggle-active-border': 'hsl(190 100% 50% / 0.46)',
-        '--login-input-toggle-active-text': 'hsl(190 100% 88%)',
-        '--login-grid-line': 'hsl(0 0% 50% / 0.04)',
-        '--login-grid-mask': 'radial-gradient(ellipse 80% 50% at 50% 50%, #000 70%, transparent 100%)',
-      } as React.CSSProperties}
-      className="relative flex min-h-screen flex-col justify-center overflow-hidden bg-[var(--login-bg-main)] py-12 font-sans selection:bg-[var(--login-accent-soft)] sm:px-6 lg:px-8 [perspective:1500px]"
-    >
+    <div className="relative flex min-h-screen flex-col justify-center overflow-hidden bg-[var(--login-bg-main)] py-12 font-sans selection:bg-[var(--login-accent-soft)] sm:px-6 lg:px-8 [perspective:1500px]">
       {/* Dynamic Background */}
       <ParticleBackground />
+
+      <div className="absolute right-4 top-4 z-30">
+        <UiLanguageToggle />
+      </div>
 
       {/* Cyber Grid */}
       <div className="absolute inset-0 z-0 bg-[linear-gradient(to_right,var(--login-grid-line)_1px,transparent_1px),linear-gradient(to_bottom,var(--login-grid-line)_1px,transparent_1px)] bg-[size:24px_24px] [mask-image:var(--login-grid-mask)]" />
@@ -204,19 +175,19 @@ const LoginPage: React.FC = () => {
                 {isFirstTime ? (
                   <>
                     <ShieldCheck className="h-6 w-6 text-emerald-400" />
-                    <span>设置初始密码</span>
+                    <span>{t('login.setupTitle')}</span>
                   </>
                 ) : (
                   <>
                     <Lock className="h-5 w-5 text-[var(--login-accent-text)]" />
-                    <span>管理员登录</span>
+                    <span>{t('login.adminLogin')}</span>
                   </>
                 )}
               </h1>
               <p className="mt-2 text-sm text-[var(--login-text-secondary)]">
                 {isFirstTime
-                  ? '首次启用认证，请为系统工作台设置管理员密码。'
-                  : '访问 DSA 量化决策引擎需要有效的身份凭证。'}
+                  ? t('login.setupDescription')
+                  : t('login.loginDescription')}
               </p>
             </div>
 
@@ -228,8 +199,8 @@ const LoginPage: React.FC = () => {
                   appearance="login"
                   allowTogglePassword
                   iconType="password"
-                  label={isFirstTime ? '管理员密码' : '登录密码'}
-                  placeholder={isFirstTime ? '请设置 6 位以上密码' : '请输入密码'}
+                  label={isFirstTime ? t('login.adminPassword') : t('login.loginPassword')}
+                  placeholder={isFirstTime ? t('login.setupPasswordPlaceholder') : t('login.loginPasswordPlaceholder')}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={isSubmitting}
@@ -244,8 +215,8 @@ const LoginPage: React.FC = () => {
                     appearance="login"
                     allowTogglePassword
                     iconType="password"
-                    label="确认密码"
-                    placeholder="再次确认管理员密码"
+                    label={t('login.confirmPassword')}
+                    placeholder={t('login.confirmPasswordPlaceholder')}
                     value={passwordConfirm}
                     onChange={(e) => setPasswordConfirm(e.target.value)}
                     disabled={isSubmitting}
@@ -261,7 +232,7 @@ const LoginPage: React.FC = () => {
                   className="overflow-hidden"
                 >
                   <SettingsAlert
-                    title={isFirstTime ? '配置失败' : '验证未通过'}
+                    title={isFirstTime ? t('login.setupFailed') : t('login.validationFailed')}
                     message={isParsedApiError(error) ? error.message : error}
                     variant="error"
                     className="!border-[var(--login-error-border)] !bg-[var(--login-error-bg)] !text-[var(--login-error-text)]"
@@ -280,10 +251,10 @@ const LoginPage: React.FC = () => {
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      <span>{isFirstTime ? '初始化中...' : '正在建立连接...'}</span>
+                      <span>{isFirstTime ? t('login.setupSubmitting') : t('login.loginSubmitting')}</span>
                     </>
                   ) : (
-                    <span>{isFirstTime ? '完成设置并登录' : '授权进入工作台'}</span>
+                    <span>{isFirstTime ? t('login.setupSubmit') : t('login.loginSubmit')}</span>
                   )}
                 </div>
                 <div className="absolute inset-0 z-0 bg-gradient-to-r from-transparent via-white/10 to-transparent -translate-x-full group-hover:animate-[shimmer_1.5s_infinite] pointer-events-none" />

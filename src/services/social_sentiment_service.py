@@ -12,6 +12,7 @@ Only activates for US stock codes (AAPL, TSLA, etc.).
 """
 
 import logging
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -34,6 +35,8 @@ _TRANSIENT_EXCEPTIONS = (
 )
 
 _REQUEST_TIMEOUT = 8  # seconds
+_REQUEST_RETRY_ATTEMPTS = 2
+_REQUEST_RETRY_WAIT_CAP = 5  # wait_exponential(..., max=5)
 
 
 @retry(
@@ -71,6 +74,8 @@ class SocialSentimentService:
         self._api_url = (api_url or "https://api.adanos.org").rstrip("/")
         # Simple in-memory cache: {"key": (timestamp, data)}
         self._cache: Dict[str, tuple] = {}
+        self._cache_lock = threading.RLock()
+        self._cache_inflight: Dict[str, threading.Event] = {}
 
     @property
     def is_available(self) -> bool:
@@ -97,20 +102,58 @@ class SocialSentimentService:
             logger.warning("Social sentiment API %s unexpected error: %s", url, e)
         return None
 
+    @classmethod
+    def _cache_wait_timeout_seconds(cls) -> float:
+        request_budget = (_REQUEST_TIMEOUT * _REQUEST_RETRY_ATTEMPTS) + _REQUEST_RETRY_WAIT_CAP
+        return max(1.0, min(float(cls._TRENDING_CACHE_TTL), float(request_budget), 30.0))
+
     def _fetch_cached(self, cache_key: str, url: str, params: Optional[Dict[str, Any]] = None) -> Optional[Any]:
         """Fetch with simple TTL cache (for trending endpoints)."""
         now = time.monotonic()
-        cached = self._cache.get(cache_key)
-        if cached and (now - cached[0]) < self._TRENDING_CACHE_TTL:
-            return cached[1]
-        data = self._fetch_json(url, params)
-        if data is not None:
-            self._cache[cache_key] = (now, data)
-        return data
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
+            if cached and (now - cached[0]) < self._TRENDING_CACHE_TTL:
+                return cached[1]
+            inflight = self._cache_inflight.get(cache_key)
+            if inflight is None:
+                inflight = threading.Event()
+                self._cache_inflight[cache_key] = inflight
+                owner = True
+            else:
+                owner = False
+
+        if not owner:
+            inflight.wait(timeout=self._cache_wait_timeout_seconds())
+            now = time.monotonic()
+            with self._cache_lock:
+                cached = self._cache.get(cache_key)
+                if cached and (now - cached[0]) < self._TRENDING_CACHE_TTL:
+                    return cached[1]
+
+            data = self._fetch_json(url, params)
+            if data is not None:
+                with self._cache_lock:
+                    self._cache[cache_key] = (time.monotonic(), data)
+            return data
+
+        try:
+            data = self._fetch_json(url, params)
+            if data is not None:
+                with self._cache_lock:
+                    self._cache[cache_key] = (time.monotonic(), data)
+            return data
+        finally:
+            with self._cache_lock:
+                current = self._cache_inflight.get(cache_key)
+                if current is inflight:
+                    self._cache_inflight.pop(cache_key, None)
+                    inflight.set()
 
     def fetch_reddit_report(self, ticker: str) -> Optional[Dict]:
         """Fetch detailed Reddit report for a single ticker."""
-        url = f"{self._api_url}/reddit/stocks/v1/report/{ticker.upper()}"
+        # Adanos removed /reddit/stocks/v1/report/{ticker} (always 404);
+        # the current per-stock endpoint is /reddit/stocks/v1/stock/{ticker}.
+        url = f"{self._api_url}/reddit/stocks/v1/stock/{ticker.upper()}"
         return self._fetch_json(url)
 
     def fetch_reddit_trending(self) -> Optional[List[Dict]]:
@@ -159,6 +202,15 @@ class SocialSentimentService:
 
         # 1. Reddit per-ticker report (richest data)
         reddit_data = self.fetch_reddit_report(ticker_upper)
+
+        # The current per-stock endpoint signals "no data for this ticker" with
+        # HTTP 200 and {"ticker": ..., "found": false} (official openapi.json).
+        # An empty payload must not be formatted as evidence: treat that
+        # platform as having no data so it produces no context text and the
+        # pipeline does not register it as social evidence
+        # (PR #2452 review OR-COR-369e9579).
+        if isinstance(reddit_data, dict) and reddit_data.get("found") is False:
+            reddit_data = None
 
         # 2. X trending (filter for this ticker)
         x_entry = None
@@ -239,7 +291,9 @@ class SocialSentimentService:
             if top_mentions:
                 lines.append("  Top Mentions:")
                 for i, m in enumerate(top_mentions[:5], 1):
-                    text = (m.get("text") or m.get("title") or "")[:120]
+                    # TopMention per the official contract carries
+                    # "text_snippet"; older payloads used "text"/"title".
+                    text = (m.get("text_snippet") or m.get("text") or m.get("title") or "")[:120]
                     sub = m.get("subreddit", "")
                     score = SocialSentimentService._coalesce(m.get("sentiment_score"), m.get("sentiment"))
                     upvotes = m.get("upvotes", "")
@@ -253,14 +307,23 @@ class SocialSentimentService:
                     meta = f" ({', '.join(meta_parts)})" if meta_parts else ""
                     lines.append(f"    {i}. \"{text}\"{meta}")
 
-            # Daily stats
-            daily = report.get("daily_stats", [])
-            if daily:
+            # Daily stats. The current /stock/{ticker} endpoint names this
+            # list "daily_trend" (older report payloads used "daily_stats");
+            # guard against non-list shapes so unexpected payloads degrade
+            # to "section omitted" instead of raising.
+            daily = report.get("daily_stats") or report.get("daily_trend") or []
+            if daily and isinstance(daily, list):
                 lines.append("  Recent Daily Activity:")
                 for d in daily[:5]:
                     day = d.get("date", "")
                     day_mentions = d.get("mentions", "?")
-                    day_sentiment = d.get("avg_sentiment", "?")
+                    # DailyTrendItem per the official contract carries
+                    # "sentiment_score" (0 is valid); older payloads used
+                    # "avg_sentiment". _coalesce keeps 0 and only falls back
+                    # to "?" when neither field is present.
+                    day_sentiment = SocialSentimentService._coalesce(
+                        d.get("sentiment_score"), d.get("avg_sentiment"), "?"
+                    )
                     lines.append(f"    {day}: {day_mentions} mentions, avg sentiment {day_sentiment}")
         else:
             lines.append("\n🔴 Reddit: No data available")
