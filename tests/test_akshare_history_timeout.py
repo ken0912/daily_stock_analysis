@@ -108,6 +108,48 @@ def _concept_quotes_with_patch_state():
     return pd.DataFrame({"板块名称": ["机器人"], "涨跌幅": [2.0 if patched else 1.0]})
 
 
+def _slow_sector_quotes(**kwargs):
+    time.sleep(4)
+
+
+def _disconnected_sector_quotes():
+    raise ConnectionError("provider disconnected")
+
+
+def _sina_industry_quotes(*, indicator):
+    assert indicator == "行业"
+    return pd.DataFrame({"板块": ["银行", "传媒"], "涨跌幅": ["-1.5", "2.0"]})
+
+
+def test_sector_rankings_continue_after_both_providers_hang(monkeypatch, caplog):
+    import akshare as ak
+    from data_provider import DataFetcherManager
+
+    monkeypatch.setattr(ak, "stock_board_industry_name_em", _slow_sector_quotes)
+    monkeypatch.setattr(ak, "stock_sector_spot", _slow_sector_quotes)
+    monkeypatch.setattr("data_provider.akshare_fetcher._AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT", 0.1)
+    manager = DataFetcherManager([AkshareFetcher(sleep_min=0, sleep_max=0)])
+
+    started = time.monotonic()
+    assert manager.get_sector_rankings(1) == ([], [])
+    assert time.monotonic() - started < 4
+    assert "Eastmoney sector rankings failed" in caplog.text
+    assert "Sina sector rankings also failed" in caplog.text
+    assert not any(p.name == "akshare-_slow_sector_quotes" for p in multiprocessing.active_children())
+
+
+def test_sector_rankings_use_sina_after_eastmoney_disconnects(monkeypatch):
+    import akshare as ak
+
+    monkeypatch.setattr(ak, "stock_board_industry_name_em", _disconnected_sector_quotes)
+    monkeypatch.setattr(ak, "stock_sector_spot", _sina_industry_quotes)
+    fetcher = AkshareFetcher(sleep_min=0, sleep_max=0)
+
+    assert fetcher.get_sector_rankings(n=1) == (
+        [{"name": "传媒", "change_pct": 2.0}], [{"name": "银行", "change_pct": -1.5}]
+    )
+
+
 @pytest.mark.parametrize("enabled", [False, True])
 def test_concept_quotes_spawn_honors_eastmoney_patch(monkeypatch, enabled):
     import akshare as ak

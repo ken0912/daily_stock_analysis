@@ -2280,7 +2280,7 @@ class AkshareFetcher(BaseFetcher):
             self._enforce_rate_limit()
 
             logger.info("[API Call] ak.stock_board_industry_name_em() fetching sector rankings...")
-            df = ak.stock_board_industry_name_em()
+            df = self._fetch_board_quotes(ak.stock_board_industry_name_em)
             if df is not None and not df.empty:
                 change_col = '涨跌幅'
                 name = '板块名称'
@@ -2295,7 +2295,7 @@ class AkshareFetcher(BaseFetcher):
             self._enforce_rate_limit()
 
             logger.info("[API Call] ak.stock_sector_spot() fetching sector rankings (Sina)...")
-            df = ak.stock_sector_spot(indicator='行业')
+            df = self._fetch_board_quotes(ak.stock_sector_spot, indicator='行业')
             if df is None or df.empty:
                 return None
             change_col = '涨跌幅'
@@ -2318,20 +2318,22 @@ class AkshareFetcher(BaseFetcher):
 
         return self._get_board_quote_rankings(ak.stock_board_change_em, n, specific_themes=True, sampled=True)
 
+    def _fetch_board_quotes(self, method, **kwargs):
+        if multiprocessing.current_process().daemon:
+            # Screening already runs the provider chain in a killable worker.
+            return method(**kwargs)
+        return _akshare_call_with_timeout(
+            method, timeout=_AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT, call_name=method.__name__,
+            enable_eastmoney_patch=self._enable_eastmoney_patch, **kwargs,
+        )
+
     def _get_board_quote_rankings(
         self, method, n: int, *, specific_themes: bool, sampled: bool = False,
     ) -> Optional[Tuple[List[Dict], List[Dict]]]:
         try:
             self._set_random_user_agent()
             self._enforce_rate_limit()
-            if multiprocessing.current_process().daemon:
-                # Screening already runs the provider chain in a killable worker.
-                frame = method()
-            else:
-                frame = _akshare_call_with_timeout(
-                    method, timeout=_AKSHARE_BOARD_RANKINGS_CALL_TIMEOUT, call_name=method.__name__,
-                    enable_eastmoney_patch=self._enable_eastmoney_patch,
-                )
+            frame = self._fetch_board_quotes(method)
         except Exception as exc:
             logger.warning("[Akshare] Failed to fetch board rankings method=%s: %s", method.__name__, exc)
             return None
